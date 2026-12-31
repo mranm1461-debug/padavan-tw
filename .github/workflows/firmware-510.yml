@@ -123,14 +123,19 @@ jobs:
                               f.write(new_content)
           print("Instant English UI patch applied successfully!")
           EOF
-
       - name: Install Dependencies and Toolchain
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             bison flex gperf help2man libtool-bin texinfo python3-docutils autopoint gettext ccache \
             autoconf automake liblzma-dev libltdl-dev liblzo2-dev bc libssl-dev libelf-dev kmod pkg-config libgcrypt20-dev >/dev/null
+          mkdir -p toolchain/$TOOLCHAIN
+          U1="https://github.com"
+          U2="/TurBoTse/padavan"
+          U3="/releases/download/toolchain/mipsel-linux-musl.tar.xz"
+          curl -fsSL --retry 3 "${U1}${U2}${U3}" | tar xJ -C toolchain/$TOOLCHAIN
           echo "$GITHUB_WORKSPACE/toolchain/$TOOLCHAIN/bin" >> "$GITHUB_PATH"
+
 
       - name: Prepare 5.10 Kernel Tree
         run: |
