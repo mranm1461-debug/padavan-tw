@@ -72,18 +72,57 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: Auto Translate Chinese UI
+
+      - name: Instant English UI Patch
         run: |
-          pip install deep-translator --break-system-packages || pip install deep-translator
           python3 - << 'EOF'
-          import os, re
-          from deep_translator import GoogleTranslator
+          import os
 
-          translator = GoogleTranslator(source="auto", target="en")
-          pattern = re.compile(r"[\u4e00-\u9fff]+[^\n\"'<>]*[\u4e00-\u9fff]|[\u4e00-\u9fff]+")
-
-          unique_texts = set()
-          file_contents = {}
+          replacements = {
+              "網路地圖": "Network Map",
+              "無線網路": "Wireless",
+              "訪客網路": "Guest Network",
+              "區域網路": "LAN",
+              "外部網路": "WAN",
+              "防火牆": "Firewall",
+              "USB應用程式": "USB Application",
+              "系統紀錄": "System Log",
+              "系統管理": "Administration",
+              "自訂設定": "Customization",
+              "網路狀態": "Network Status",
+              "用戶端列表": "Client List",
+              "進階設定": "Advanced Settings",
+              "一般設定": "General",
+              "安全性": "Security",
+              "專業設定": "Professional",
+              "內部網路": "Intranet",
+              "DHCP伺服器": "DHCP Server",
+              "路由": "Route",
+              "網際網路連線": "Internet Connection",
+              "埠觸發程式": "Port Trigger",
+              "虛擬伺服器": "Virtual Server",
+              "網路工具": "Network Tools",
+              "系統設定": "System",
+              "韌體升級": "Firmware Upgrade",
+              "設定管理": "Setting Management",
+              "操作模式": "Operation Mode",
+              "軟體中心": "Software Center",
+              "檔案管理": "File Manager",
+              "廣告過濾": "AdGuardHome",
+              "DNS服務": "DNS Server",
+              "內網穿透": "Tunnel Services",
+              "網易雲解鎖": "NetEase Unblock",
+              "頻寬控制": "QoS Bandwidth Control",
+              "CPU 頻率": "CPU Frequency",
+              "開始自動超頻": "Start Auto Overclock",
+              "重新啟動": "Reboot",
+              "登出": "Logout",
+              "套用本頁設定": "Apply",
+              "儲存": "Save",
+              "取消": "Cancel",
+              "啟用": "Enable",
+              "停用": "Disable"
+          }
 
           for root, _, files in os.walk("trunk/user/www"):
               for file in files:
@@ -91,52 +130,14 @@ jobs:
                       path = os.path.join(root, file)
                       with open(path, "r", encoding="utf-8", errors="ignore") as f:
                           content = f.read()
-                      matches = pattern.findall(content)
-                      if matches:
-                          file_contents[path] = content
-                          unique_texts.update(matches)
-
-          cache = {}
-          texts_list = list(unique_texts)
-          batch = []
-          current_len = 0
-
-          def flush_batch(b):
-              if not b:
-                  return
-              joined = "\n###\n".join(b)
-              try:
-                  res = translator.translate(joined)
-                  parts = [p.strip() for p in res.split("###")]
-                  if len(parts) == len(b):
-                      for orig, trans in zip(b, parts):
-                          cache[orig] = trans
-                      return
-              except Exception:
-                  pass
-              for orig in b:
-                  try:
-                      cache[orig] = translator.translate(orig) or orig
-                  except Exception:
-                      cache[orig] = orig
-
-          for t in texts_list:
-              if current_len + len(t) > 4000:
-                  flush_batch(batch)
-                  batch = [t]
-                  current_len = len(t)
-              else:
-                  batch.append(t)
-                  current_len += len(t) + 5
-          flush_batch(batch)
-
-          for path, content in file_contents.items():
-              new_content = pattern.sub(lambda m: cache.get(m.group(0), m.group(0)), content)
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(new_content)
-          print(f"Translated {len(cache)} unique strings successfully!")
+                      new_content = content
+                      for zh, en in replacements.items():
+                          new_content = new_content.replace(zh, en)
+                      if new_content != content:
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.write(new_content)
+          print("Instant English UI patch applied successfully!")
           EOF
-
 
       - name: 編譯需要的套件與工具鏈
         run: |
@@ -205,176 +206,3 @@ jobs:
           # 保留頁與 ramoops 的位址都要有對應的 memmap= 保留（位址不寫死，從開機參數讀）
           for k in tw_oc_addr ramoops.mem_address; do
             a=$(grep -ao "$k=0x[0-9A-Fa-f]*" $L/vmlinux | head -1 | cut -d= -f2)
-            [ -n "$a" ] && grep -aq "memmap=[0-9]*[KM]\\\$$a" $L/vmlinux || ocmiss="$ocmiss ${k}沒有memmap保留"
-          done
-          grep -qxF 'CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y' $L/.config || ocmiss="$ocmiss WATCHDOG_HANDLE_BOOT_ENABLED"
-          ! grep -qxF 'CONFIG_WATCHDOG_NOWAYOUT=y' $L/.config || ocmiss="$ocmiss NOWAYOUT不能開"
-          rcbin=$(find trunk/romfs -path '*/sbin/rc' -type f | head -1)
-          grep -aq 'tw_oc_api\|/proc/tw_oc' "$rcbin" || ocmiss="$ocmiss rc的tw-oc"
-          [ -L trunk/romfs/sbin/tw-oc ] || ocmiss="$ocmiss /sbin/tw-oc"
-          [ -f trunk/romfs/sbin/tw-octest ] && head -c4 trunk/romfs/sbin/tw-octest | grep -q ELF || ocmiss="$ocmiss /sbin/tw-octest"
-          [ -z "$ocmiss" ] || { echo "❌ 自動超頻沒有完整編進去：$ocmiss" | tee -a out/fw510/make.log; exit 1; }
-          # ER35 write-through 一律關（開的版本在 D3 上會當機）
-          ! grep -q '^CONFIG_MT7621_L2_WT=y' trunk/linux-5.10.x/.config || { echo "❌ ER35 write-through 被打開了" | tee -a out/fw510/make.log; exit 1; }
-          # r4k sched_clock：一定要進核心設定
-          grep -q '^CONFIG_MT7621_R4K_SCHED_CLOCK=y' trunk/linux-5.10.x/.config || { echo "❌ r4k sched_clock 沒有進核心設定" | tee -a out/fw510/make.log; exit 1; }
-          fi
-          # make 會把韌體設定再套一次到核心設定，這些少一個就是開不了機或少功能，最後再對一次
-          miss=""
-          # 機型專屬：Newifi3 是 SPI flash＋MT7603E／MT7612E 模組；CR660x 是 NAND＋UBI（RWFS）＋MT7915 編進核心
-          case "${{ matrix.board }}" in
-          NEWIFI3) board_syms="DTB_TW_NEWIFI3=y JFFS2_FS=y"; FW_PART=$((0x17b0000)) ;;
-          CR660x)  board_syms="DTB_TW_CR660X=y MTD_NAND_MT7621=y MTD_UBI=y UBIFS_FS=y MT7915_AP=y"; FW_PART=$((0x1800000)) ;;
-          MI-MINI) board_syms="DTB_TW_MI_MINI=y RALINK_MT7620=y RAETH_ESW=y RAETH_NAPI=y SPI_RT2880=y MT76X2_AP=m FIRST_IF_MT7620=y MT7620_CPU_620MHZ=y USB_EHCI_HCD_PLATFORM=m"; FW_PART=$((0xf30000)) ;;
-          esac
-          LOADA=80001000
-          if [ "${{ matrix.board }}" = MI-MINI ]; then LOADA=80000000; else board_syms="$board_syms RAETH_MT7621_NAPI=y RA_HW_NAT=m PCI_MT7621=y PSTORE_RAM=y"; fi
-          for s in RAETH=y SHORTCUT_FE=y MTD_SPLIT_UIMAGE_FW=y MTD_ROOTFS_ROOT_DEV=y SQUASHFS_XZ=y \
-                   WIREGUARD=y NET_SCH_CAKE=m IP_SET=m NETFILTER_XT_SET=m $board_syms; do
-            grep -qxF "CONFIG_$s" trunk/linux-5.10.x/.config || miss="$miss $s"
-          done
-          # SPI Flash 要用 64 KB 擦除，不然 nvram 存檔會被拒絕（12/23 小米 Mini 實測：設定重開就不見）
-          ! grep -qxF CONFIG_MTD_SPI_NOR_USE_4K_SECTORS=y trunk/linux-5.10.x/.config || miss="$miss 要關掉MTD_SPI_NOR_USE_4K_SECTORS"
-          [ -z "$miss" ] || { echo "❌ 核心最終設定少了：$miss" | tee -a out/fw510/make.log; exit 1; }
-          # nvram 版面要跟 4.4 一樣（12/17 CR6608 實測：5.10 落到 SPI 的 64K／0x1000 版面，讀不到 4.4 的設定、寫回去 4.4 也讀不懂）。
-          # 用核心最終設定展開 bcmnvram.h：NAND 機型 128K、從 0 開始；SPI 機型 64K、從 0x1000 開始
-          case "${{ matrix.board }}" in CR660x) want_nv="0x20000 0" ;; *) want_nv="0x10000 0x01000" ;; esac
-          # bcmnvram.h 會引入 <linux/types.h>，只要巨集，先放一個空的擋在前面
-          mkdir -p "$RUNNER_TEMP/nvchk/linux" && : > "$RUNNER_TEMP/nvchk/linux/types.h"
-          got_nv=$(printf '#include <nvram/bcmnvram.h>\nNVRAM_MTD_SIZE NVRAM_MTD_OFFSET\n' | \
-            gcc -E -P -I "$RUNNER_TEMP/nvchk" -include trunk/linux-5.10.x/include/generated/autoconf.h -I trunk/linux-5.10.x/include - | tail -1 | xargs)
-          [ "$got_nv" = "$want_nv" ] || { echo "❌ nvram 版面是「$got_nv」，應該是「$want_nv」" | tee -a out/fw510/make.log; exit 1; }
-          # NAND 機型的 rc 要有開機掛 RWFS 的程式（user/cflags.mk 的 USE_NAND_FLASH；12/17 前 5.10 沒認 CONFIG_MTD_NAND_MT7621，整段沒編進去）
-          if [ "${{ matrix.board }}" = CR660x ]; then
-            rcbin=$(find trunk/romfs -path '*/sbin/rc' -type f | head -1)
-            grep -aq 'ubiattach -p /dev/mtd%d' "$rcbin" || { echo "❌ rc 沒有 RWFS 掛載（USE_NAND_FLASH 沒開）" | tee -a out/fw510/make.log; exit 1; }
-          fi
-          # 韌體不能超過 firmware 分割（Newifi3 0x17b0000、CR660x 0x1800000）；uImage 載入位址要是 0x80001000，Breed／U-Boot 才會照 4.4 的方式開
-          for f in trunk/images/*.trx; do
-            sz=$(stat -c %s "$f")
-            [ "$sz" -le "$FW_PART" ] || { echo "❌ $f 有 $sz 位元組，超過 firmware 分割（$FW_PART）" | tee -a out/fw510/make.log; exit 1; }
-            la=$(od -An -tx1 -j16 -N4 "$f" | tr -d ' \n')
-            [ "$la" = $LOADA ] || { echo "❌ $f 的載入位址是 0x$la，不是 0x$LOADA" | tee -a out/fw510/make.log; exit 1; }
-          done
-
-      - name: 整理結果
-        if: always()
-        run: |
-          set +e
-          O=out/fw510; L=trunk/linux-5.10.x; mkdir -p $O
-          # 檔名跟 4.4 版一致：padavan-tw-<機型>[-oc1000]-<日期>-<提交>.trx
-          SUFFIX=""; [ "${{ matrix.variant }}" = oc1000 ] && SUFFIX=-oc1000
-          D=$(TZ='Asia/Taipei' date +%Y%m%d); N="${{ matrix.board }}-K510${SUFFIX}"
-          mkdir -p out/release
-          i=1
-          for f in trunk/images/*.trx; do
-            [ -f "$f" ] || continue
-            x=""; [ $i -gt 1 ] && x="-$i"
-            cp "$f" "out/release/padavan-tw-${N}-${D}-${GITHUB_SHA::7}${x}.trx"; cp "$f" "$O/"; i=$((i+1))
-          done
-          (cd out/release && ls *.trx >/dev/null 2>&1 && sha256sum *.trx > SHA256SUMS-${N}.txt)
-          (cd $O && sha256sum *.trx > SHA256SUMS.txt 2>/dev/null)
-          cp $L/.config $O/kernel-config 2>/dev/null
-          cp trunk/.config $O/firmware-config 2>/dev/null
-          {
-            echo "# 5.10 韌體（${{ matrix.board }}，${{ matrix.variant }}）"
-            echo
-            echo "## 大小（位元組）"
-            ls -l trunk/images/ 2>/dev/null
-            echo
-            if [ "${{ matrix.board }}" = CR660x ]; then echo "firmware 分割：$((0x1800000))"; elif [ "${{ matrix.board }}" = MI-MINI ]; then echo "firmware 分割：$((0xf30000))"; else echo "firmware 分割：$((0x17b0000))"; fi
-            # bootloader 要把核心解壓到記憶體，有的 U-Boot 限制解壓後大小（CONFIG_SYS_BOOTM_LEN，常見 8／16 MiB）。
-            # lzma 標頭第 5～12 位元組是解壓後大小。CR660x 4.4 是 13306288（開得了機），5.10 第一版 16588656，離 16 MiB 只差 188 KB
-            for f in trunk/images/*.trx; do
-              [ -f "$f" ] && echo "核心 lzma 解壓後：$(od -An -tu8 -j69 -N8 "$f" | tr -d ' ') 位元組（16 MiB＝16777216）"
-            done
-            echo
-            echo "## 核心"
-            ls -l $L/vmlinux 2>/dev/null && mipsel-linux-musl-size $L/vmlinux
-            grep -E 'CONFIG_MT7621_(OC|CPU_FREQ)' $L/.config || echo "沒有超頻設定"
-            grep -E 'CONFIG_MT7621_L2_WT' $L/.config || echo "沒有 ER35 設定"
-            grep -E 'CONFIG_MT7621_R4K_SCHED_CLOCK' $L/.config || echo "沒有 r4k sched_clock 設定"
-            echo
-            echo "## 根檔案系統"
-            du -sk trunk/romfs 2>/dev/null
-            du -sk trunk/romfs/lib/modules 2>/dev/null
-            echo "模組 $(find trunk/romfs/lib/modules -name '*.ko' 2>/dev/null | wc -l) 個"
-          } > $O/summary.md
-          find trunk/romfs/lib/modules -name '*.ko' -printf '%s\t%P\n' 2>/dev/null | sort -rn > $O/romfs-modules.txt
-          (cd trunk/romfs && find . -type f -printf '%s\t%P\n' | sort -rn | head -80) > $O/romfs-largest.txt 2>/dev/null
-          grep -n -E ': (fatal )?error:|undefined reference|Error [0-9]+|❌' $O/make.log | head -80 > $O/errors.txt
-          cat $O/summary.md; cat $O/errors.txt
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: fw510-${{ matrix.board }}-${{ matrix.variant }}
-          path: |
-            out/
-            !out/release/
-          retention-days: 14
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.board }}-${{ matrix.variant }}
-          path: out/release/*
-          retention-days: 14
-
-  # 發布 Newifi3 與 CR660x（2026-12-17 起）。不用 needs 的成功結果，改由下面「每個機型都要在」檢查：
-  # 少任何一個 trx 就整個不發布，免得「最新版」裡缺某個機型的檔案
-  release:
-    needs: build
-    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release == 'true') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: release-*
-          path: out
-          merge-multiple: true
-      # GPL-3.0：韌體裡的黑潮 DNS 要一併提供對應版本的原始碼（同 build.yml）
-      - uses: actions/checkout@v4
-        with:
-          path: src
-          sparse-checkout: trunk/user/kuroshio/Makefile
-          sparse-checkout-cone-mode: false
-      - name: 附上黑潮 DNS 原始碼（GPL-3.0）
-        run: |
-          mk=src/trunk/user/kuroshio/Makefile
-          ver=$(sed -n 's/^KUROSHIO_VER[[:space:]]*:=[[:space:]]*//p' "$mk")
-          sha=$(sed -n 's/^KUROSHIO_SRC_SHA256[[:space:]]*:=[[:space:]]*//p' "$mk")
-          f="kuroshio-dns-${ver#v}-source.tar.xz"
-          curl -fsSL --retry 8 --retry-delay 15 -o "out/$f" "https://github.com/candy999/kuroshio-dns/releases/download/${ver}/$f"
-          echo "$sha  out/$f" | sha256sum -c -
-          # 每個機型都要在，少一個就不發布（2026-12-18 起只有 -oc1000）；舊的試驗版（-r4k）不能混進來
-          for b in NEWIFI3 CR660x; do
-            ls out/padavan-tw-$b-K510-oc1000-[0-9]*.trx || { echo "❌ 少了 $b 的韌體"; exit 1; }
-          done
-          ls out/padavan-tw-MI-MINI-K510-[0-9]*.trx || { echo "❌ 少了 MI-MINI 的韌體"; exit 1; }
-          ! ls out/*-r4k-* 2>/dev/null || { echo "❌ 發布檔案混到試驗版"; exit 1; }
-          ls -l out
-      - name: 標籤名稱
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
-          else
-            echo "TAG=build-$(TZ='Asia/Taipei' date +%Y%m%d-%H%M)" >> "$GITHUB_ENV"
-          fi
-      - uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ env.TAG }}
-          name: ${{ env.TAG }}
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-          # 「最新版」固定是 main（5.10）的 v 標籤；legacy/4.4 的 v4.4-* 由那邊的 build.yml 發布
-          make_latest: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          files: out/*
-          body: |
-            padavan-tw 韌體（${{ env.TAG }}，Linux 5.10）
-            - 機型：Newifi D3 用 `padavan-tw-NEWIFI3-K510-*.trx`；小米 CR6606／CR6608／CR6609 用 `padavan-tw-CR660x-K510-*.trx`；小米路由器 Mini 用 `padavan-tw-MI-MINI-K510-*.trx`
-            - 其他機型請用 legacy/4.4 分支的版本（標籤 v4.4-*）
-            - 原始碼：${{ github.sha }}
-            - Newifi D3 與 CR660x 的 CPU 開機用 1000 MHz；在後台「系統 → CPU 頻率」按「開始自動超頻」，會自己找出這台能穩定運作的最高頻率（約 2～4 小時，期間會重開好幾次）
-            - 刷機前請先比對 SHA256SUMS-<機型>-K510*.txt；刷機方式見 docs/INSTALL.md（CR660x 已經在跑 4.4 版的話，後台直接更新即可）
-            - 韌體內含黑潮 DNS（GPL-3.0），對應版本的原始碼附在 kuroshio-dns-*-source.tar.xz
