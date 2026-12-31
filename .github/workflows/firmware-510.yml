@@ -79,18 +79,11 @@ jobs:
           import os, re
           from deep_translator import GoogleTranslator
 
-          translator = GoogleTranslator(source="auto", target="ar")
-          cache = {}
+          translator = GoogleTranslator(source="auto", target="en")
+          pattern = re.compile(r"[\u4e00-\u9fff]+[^\n\"'<>]*[\u4e00-\u9fff]|[\u4e00-\u9fff]+")
 
-          def translate_zh(match):
-              text = match.group(0)
-              if text not in cache:
-                  try:
-                      res = translator.translate(text)
-                      cache[text] = res if res else text
-                  except Exception:
-                      cache[text] = text
-              return cache[text]
+          unique_texts = set()
+          file_contents = {}
 
           for root, _, files in os.walk("trunk/user/www"):
               for file in files:
@@ -98,10 +91,50 @@ jobs:
                       path = os.path.join(root, file)
                       with open(path, "r", encoding="utf-8", errors="ignore") as f:
                           content = f.read()
-                      new_content = re.sub(r"[\u4e00-\u9fff]+[^\n\"'<>]*[\u4e00-\u9fff]|[\u4e00-\u9fff]+", translate_zh, content)
-                      if new_content != content:
-                          with open(path, "w", encoding="utf-8") as f:
-                              f.write(new_content)
+                      matches = pattern.findall(content)
+                      if matches:
+                          file_contents[path] = content
+                          unique_texts.update(matches)
+
+          cache = {}
+          texts_list = list(unique_texts)
+          batch = []
+          current_len = 0
+
+          def flush_batch(b):
+              if not b:
+                  return
+              joined = "\n###\n".join(b)
+              try:
+                  res = translator.translate(joined)
+                  parts = [p.strip() for p in res.split("###")]
+                  if len(parts) == len(b):
+                      for orig, trans in zip(b, parts):
+                          cache[orig] = trans
+                      return
+              except Exception:
+                  pass
+              for orig in b:
+                  try:
+                      cache[orig] = translator.translate(orig) or orig
+                  except Exception:
+                      cache[orig] = orig
+
+          for t in texts_list:
+              if current_len + len(t) > 4000:
+                  flush_batch(batch)
+                  batch = [t]
+                  current_len = len(t)
+              else:
+                  batch.append(t)
+                  current_len += len(t) + 5
+          flush_batch(batch)
+
+          for path, content in file_contents.items():
+              new_content = pattern.sub(lambda m: cache.get(m.group(0), m.group(0)), content)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(new_content)
+          print(f"Translated {len(cache)} unique strings successfully!")
           EOF
 
 
