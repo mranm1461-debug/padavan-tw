@@ -72,6 +72,38 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: Auto Translate Chinese UI
+        run: |
+          pip install deep-translator --break-system-packages || pip install deep-translator
+          python3 - << 'EOF'
+          import os, re
+          from deep_translator import GoogleTranslator
+
+          translator = GoogleTranslator(source="auto", target="ar")
+          cache = {}
+
+          def translate_zh(match):
+              text = match.group(0)
+              if text not in cache:
+                  try:
+                      res = translator.translate(text)
+                      cache[text] = res if res else text
+                  except Exception:
+                      cache[text] = text
+              return cache[text]
+
+          for root, _, files in os.walk("trunk/user/www"):
+              for file in files:
+                  if file.endswith((".dict", ".footer", ".header", ".js", ".asp", ".htm")):
+                      path = os.path.join(root, file)
+                      with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                          content = f.read()
+                      new_content = re.sub(r"[\u4e00-\u9fff]+[^\n\"'<>]*[\u4e00-\u9fff]|[\u4e00-\u9fff]+", translate_zh, content)
+                      if new_content != content:
+                          with open(path, "w", encoding="utf-8") as f:
+                              f.write(new_content)
+          EOF
+
 
       - name: 編譯需要的套件與工具鏈
         run: |
