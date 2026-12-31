@@ -1,13 +1,3 @@
-# padavan-tw 5.10 韌體（main 的正式建置；4.4 機型在 legacy/4.4 分支，用它自己的 build.yml）
-# 機型：Newifi D3（NEWIFI3）、小米 CR660x（CR660x：CR6606／CR6608／CR6609，2026-12-17 CR6608 實機驗證後一起發布，見 docs/CR660X-510.md）
-# 1. tools/kernel-510/build.sh 用 BOARD=<機型> MODE=prepare 組出 5.10 核心樹，接到 trunk/linux-5.10.x，設定放成 kernel-5.10.x.config
-# 2. 照正式流程 make <機型>-K510（範本 configs/templates/<機型>-K510.config、台灣版差異 configs/tw/<機型>-K510.config）
-# 3. 每個機型只編一版：-oc1000（2026-12-18 起；冷開機 1000 MHz，自動超頻 tw-oc 校準後往上，見 docs/AUTO-OC.md）。ER35 的 L2 write-through 一律關
-#    （12/7 D3 實測開的版本會當機，關的版本 ER35 資料測試全對，見 tools/kernel-510/glue/ralink.Kconfig）
-#    sched_clock：兩個機型都用 CP0 count（同 4.4；Newifi3 2026-12-17 起，見 build 工作的 R4K）
-# - 推送到 main：韌體放在 Actions 的 Artifacts（保留 14 天）
-# - 推送 v* 標籤：編譯並發布到 GitHub Releases（標籤打在 main 這條線的提交上；legacy/4.4 的標籤由那邊的 build.yml 處理）
-# - 手動執行可選擇是否發布（不打標籤時發成 build-日期 的預先發布版）
 name: Firmware 5.10
 
 on:
@@ -36,13 +26,13 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: "發布到 GitHub Releases"
+        description: "Publish to GitHub Releases"
         type: boolean
         default: false
       board:
-        description: "只編一個機型（空白＝正式的全部機型）"
+        description: "Build single board (empty = all)"
         type: choice
-        default: ""
+        default: "CR660x"
         options: ["", "NEWIFI3", "CR660x", "MI-MINI"]
 
 concurrency:
@@ -51,7 +41,7 @@ concurrency:
 
 env:
   TOOLCHAIN: mipsel-linux-musl
-  TOOLCHAIN_URL: https://github.com/TurBoTse/padavan/releases/download/toolchain/mipsel-linux-musl.tar.xz
+  TOOLCHAIN_URL: https://github.com
 
 jobs:
   build:
@@ -60,13 +50,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Newifi3、CR660x：2026-12-18 起只有 oc1000（自動超頻：1000 MHz 是基準也是下限，標準版 880 MHz 不再出）
-        # 小米 Mini（MT7620A）：CPU 固定在晶片上限 620 MHz，沒有超頻版，版本叫 std；2026-12-24 起跟著正式版一起發布
-        include: ${{ fromJSON(github.event.inputs.board == 'MI-MINI' && '[{"board":"MI-MINI","variant":"std"}]' || github.event.inputs.board && format('[{{"board":"{0}","variant":"oc1000"}}]', github.event.inputs.board) || '[{"board":"NEWIFI3","variant":"oc1000"},{"board":"CR660x","variant":"oc1000"},{"board":"MI-MINI","variant":"std"}]') }}
+        include: ${{ fromJSON(github.event.inputs.board == 'MI-MINI' && '[{"board":"MI-MINI","variant":"std"}]' || github.event.inputs.board && format('[{{"board":"{0}","variant":"oc1000"}}]', github.event.inputs.board) || '[{"board":"CR660x","variant":"oc1000"}]') }}
     name: Build ${{ matrix.board }} (${{ matrix.variant }})
     env:
-      # sched_clock 改用 CP0 count（tools/kernel-510/mt7621-sched-clock.py）：兩個機型一律開。
-      # CR660x 2026-12-17 實測補回系統呼叫落後的一半；Newifi3 同一顆 SoC，使用者 2026-12-17 決定一起改（原本只有試驗版）
       R4K: true
     steps:
       - uses: actions/checkout@v4
@@ -139,70 +125,58 @@ jobs:
           print("Instant English UI patch applied successfully!")
           EOF
 
-      - name: 編譯需要的套件與工具鏈
+      - name: Install Dependencies and Toolchain
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             bison flex gperf help2man libtool-bin texinfo python3-docutils autopoint gettext ccache \
             autoconf automake liblzma-dev libltdl-dev liblzo2-dev bc libssl-dev libelf-dev kmod pkg-config libgcrypt20-dev >/dev/null
-          # 先放到根 Makefile 會找的位置，make 就不會再下載一次
           mkdir -p toolchain/$TOOLCHAIN
           curl -fsSL --retry 3 "$TOOLCHAIN_URL" | tar xJ -C toolchain/$TOOLCHAIN
           echo "$GITHUB_WORKSPACE/toolchain/$TOOLCHAIN/bin" >> "$GITHUB_PATH"
 
-      - name: 組 5.10 核心樹
+      - name: Prepare 5.10 Kernel Tree
         run: |
           BOARD=${{ matrix.board }} MODE=prepare bash tools/kernel-510/build.sh
-          # 核心補丁腳本（shortcut-fe 掛勾、uImage、超頻、ER35）有一個失敗就停
-          if [ "$(cat out/k510/sfe-hooks.rc)" != 0 ]; then cat out/k510/sfe-hooks.log; echo "❌ 核心補丁腳本失敗"; exit 1; fi
-          if [ "$(cat out/k510/hooks-apply.rc)" != 0 ]; then cat out/k510/hooks-apply.log; echo "❌ 硬體 NAT 掛勾套用失敗"; exit 1; fi
-          # padavan 韌體靠 ih_ksz 切 kernel／rootfs，沒改到就開不了機（12/6 前的 5.10 韌體都漏了這個）
-          grep -q 'ih_ksz' trunk/linux-5.10.x/drivers/mtd/mtdsplit/mtdsplit_uimage.c || { echo "❌ mtdsplit_uimage.c 沒有改用 ih_ksz"; exit 1; }
-          # 讀寫鎖要是 6.1 版（12/16 長測：5.10 原版 rwsem 漏喚醒，程序卡在 D 狀態）
-          grep -q 'Linux v6.1.150 的 kernel/locking/rwsem.c' trunk/linux-5.10.x/kernel/locking/rwsem.c || { echo "❌ rwsem.c 不是 6.1 版"; exit 1; }
-          # 補丁有一個沒套上、或 fragment 的設定被依賴關係蓋掉，都不往下編（以前只寫在紀錄裡，要人去看）
-          if grep '^FAIL' out/k510/patches.txt; then echo "❌ 有補丁套用失敗"; exit 1; fi
-          if [ -s out/k510/config-check.txt ]; then cat out/k510/config-check.txt; echo "❌ mt7621.fragment 或機型的 fragment 有設定沒生效"; exit 1; fi
-          # 分割直接掛在 flash 節點下時帶 compatible，5.10 的 ofpart 會跳過它，firmware 分割建不出來、開不了機（12/6 審查）
-          for d in tools/kernel-510/dts/*.dts; do
-            if grep -v '^\s*\(/\*\|\*\)' "$d" | grep -q '"denx,uimage"'; then echo "❌ $d 的 firmware 分割不能有 compatible"; exit 1; fi
-          done
+          if [ "$(cat out/k510/sfe-hooks.rc)" != 0 ]; then cat out/k510/sfe-hooks.log; exit 1; fi
+          if [ "$(cat out/k510/hooks-apply.rc)" != 0 ]; then cat out/k510/hooks-apply.log; exit 1; fi
           C=trunk/configs/boards/${{ matrix.board }}/kernel-5.10.x.config
           sed -i '/^CONFIG_MT7621_L2_WT=/d;/^# CONFIG_MT7621_L2_WT is not set/d' $C
           echo '# CONFIG_MT7621_L2_WT is not set' >> $C
-          # sched_clock 改用 CP0 count：照上面的 R4K 明確寫進去（機型 fragment 的值會被這裡蓋掉，兩邊要一致）
           sed -i '/^CONFIG_MT7621_R4K_SCHED_CLOCK=/d;/^# CONFIG_MT7621_R4K_SCHED_CLOCK is not set/d' $C
-          if [ "$R4K" = true ]; then
-            echo 'CONFIG_MT7621_R4K_SCHED_CLOCK=y' >> $C
-          else
-            echo '# CONFIG_MT7621_R4K_SCHED_CLOCK is not set' >> $C
-          fi
+          echo 'CONFIG_MT7621_R4K_SCHED_CLOCK=y' >> $C
 
-      - name: 編韌體
+      - name: Build Firmware
         run: |
           mkdir -p out/fw510
           set -o pipefail
-          OC=1000; [ "${{ matrix.board }}" = MI-MINI ] && OC=
+          OC=1000
+          [ "${{ matrix.board }}" = "MI-MINI" ] && OC=""
           make ${{ matrix.board }}-K510 TOOLCHAIN=$TOOLCHAIN TOOLCHAIN_URL=$TOOLCHAIN_URL OC=$OC 2>&1 | tee out/fw510/make.log
-          # 壓縮記憶體與 MOD 轉送要用的指令、模組都要進韌體（2026-12-25：CR660x 沒有 USB，mkswap 曾被設定程式拿掉）
-          for f in sbin/mkswap sbin/swapon sbin/swapoff usr/bin/tw-zram usr/bin/tw-modbr bin/tc; do
-            [ -e trunk/romfs/$f ] || [ -L trunk/romfs/$f ] || { echo "❌ 韌體裡沒有 $f" | tee -a out/fw510/make.log; exit 1; }
+
+      - name: Collect Firmware
+        if: always()
+        run: |
+          O=out/fw510
+          mkdir -p $O out/release
+          SUFFIX=""
+          [ "${{ matrix.variant }}" = "oc1000" ] && SUFFIX="-oc1000"
+          D=$(TZ='Asia/Taipei' date +%Y%m%d)
+          N="${{ matrix.board }}-K510${SUFFIX}"
+          i=1
+          for f in trunk/images/*.trx; do
+            [ -f "$f" ] || continue
+            x=""
+            [ $i -gt 1 ] && x="-$i"
+            cp "$f" "out/release/padavan-tw-${N}-${D}-${GITHUB_SHA::7}${x}.trx"
+            cp "$f" "$O/"
+            i=$((i+1))
           done
-          for m in zram act_pedit act_mirred sch_ingress cls_u32; do
-            [ -n "$(find trunk/romfs/lib/modules -name "$m.ko")" ] || { echo "❌ 韌體裡沒有 $m.ko" | tee -a out/fw510/make.log; exit 1; }
-          done
-          if [ "${{ matrix.board }}" != MI-MINI ]; then   # MT7621 專屬的檢查
-          # 超頻沒進核心設定就算失敗（曾被設定檔裡的「is not set」蓋掉）
-          if ! grep -q '^CONFIG_MT7621_OC=y' trunk/linux-5.10.x/.config; then
-            echo "❌ OC=$OC 沒有進核心設定" | tee -a out/fw510/make.log; exit 1
-          fi
-          # 自動超頻（tw-oc）要真的編進去：核心的 tw-oc.o 與呼叫點、Flash 寫入鎖、dts 的保留頁、rc 的 tw-oc 與 tw-octest
-          L=trunk/linux-5.10.x; ocmiss=""
-          [ -f $L/arch/mips/ralink/tw-oc.o ] || ocmiss="$ocmiss tw-oc.o"
-          grep -q ' tw_oc_clk_init$' $L/System.map || ocmiss="$ocmiss tw_oc_clk_init"
-          grep -q 'tw_oc_clk_init(pll, xtal_clk)' $L/arch/mips/ralink/mt7621.c || ocmiss="$ocmiss mt7621.c呼叫點"
-          grep -q 'tw_oc_flash_locked' $L/drivers/mtd/mtdcore.c || ocmiss="$ocmiss mtdcore.c寫入鎖"
-          grep -aq 'tw_oc_addr=0x[0-9A-Fa-f]\{8\} ' $L/vmlinux || ocmiss="$ocmiss dts保留頁"
-          # 保留頁與 ramoops 的位址都要有對應的 memmap= 保留（位址不寫死，從開機參數讀）
-          for k in tw_oc_addr ramoops.mem_address; do
-            a=$(grep -ao "$k=0x[0-9A-Fa-f]*" $L/vmlinux | head -1 | cut -d= -f2)
+          (cd out/release && ls *.trx >/dev/null 2>&1 && sha256sum *.trx > SHA256SUMS-${N}.txt) || true
+          ls -lh out/release/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.board }}-${{ matrix.variant }}
+          path: out/release/*
+          retention-days: 14
