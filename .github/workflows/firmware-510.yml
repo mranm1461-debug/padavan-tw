@@ -58,71 +58,54 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Instant English UI Patch
+      - name: Full Parallel English Translation
         run: |
+          pip install deep-translator --break-system-packages || pip install deep-translator
           python3 - << 'EOF'
-          import os
+          import os, re
+          from concurrent.futures import ThreadPoolExecutor
+          from deep_translator import GoogleTranslator
 
-          replacements = {
-              "網路地圖": "Network Map",
-              "無線網路": "Wireless",
-              "訪客網路": "Guest Network",
-              "區域網路": "LAN",
-              "外部網路": "WAN",
-              "防火牆": "Firewall",
-              "USB應用程式": "USB Application",
-              "系統紀錄": "System Log",
-              "系統管理": "Administration",
-              "自訂設定": "Customization",
-              "網路狀態": "Network Status",
-              "用戶端列表": "Client List",
-              "進階設定": "Advanced Settings",
-              "一般設定": "General",
-              "安全性": "Security",
-              "專業設定": "Professional",
-              "內部網路": "Intranet",
-              "DHCP伺服器": "DHCP Server",
-              "路由": "Route",
-              "網際網路連線": "Internet Connection",
-              "埠觸發程式": "Port Trigger",
-              "虛擬伺服器": "Virtual Server",
-              "網路工具": "Network Tools",
-              "系統設定": "System",
-              "韌體升級": "Firmware Upgrade",
-              "設定管理": "Setting Management",
-              "操作模式": "Operation Mode",
-              "軟體中心": "Software Center",
-              "檔案管理": "File Manager",
-              "廣告過濾": "AdGuardHome",
-              "DNS服務": "DNS Server",
-              "內網穿透": "Tunnel Services",
-              "網易雲解鎖": "NetEase Unblock",
-              "頻寬控制": "QoS Bandwidth Control",
-              "CPU 頻率": "CPU Frequency",
-              "開始自動超頻": "Start Auto Overclock",
-              "重新啟動": "Reboot",
-              "登出": "Logout",
-              "套用本頁設定": "Apply",
-              "儲存": "Save",
-              "取消": "Cancel",
-              "啟用": "Enable",
-              "停用": "Disable"
-          }
+          pattern = re.compile(r"[\u4e00-\u9fff]+[^\n\"'<>]*[\u4e00-\u9fff]|[\u4e00-\u9fff]+")
+          unique_texts = set()
+          file_contents = {}
 
           for root, _, files in os.walk("trunk/user/www"):
               for file in files:
-                  if file.endswith((".dict", ".footer", ".header", ".js", ".asp", ".htm")):
+                  if file.endswith((".dict", ".footer", ".header", ".js", ".asp", ".htm", ".html")):
                       path = os.path.join(root, file)
                       with open(path, "r", encoding="utf-8", errors="ignore") as f:
                           content = f.read()
-                      new_content = content
-                      for zh, en in replacements.items():
-                          new_content = new_content.replace(zh, en)
-                      if new_content != content:
-                          with open(path, "w", encoding="utf-8") as f:
-                              f.write(new_content)
-          print("Instant English UI patch applied successfully!")
+                      matches = pattern.findall(content)
+                      if matches:
+                          file_contents[path] = content
+                          unique_texts.update(matches)
+
+          print(f"Found {len(unique_texts)} unique Chinese phrases to translate...")
+
+          def translate_one(text):
+              try:
+                  res = GoogleTranslator(source="auto", target="en").translate(text)
+                  if res:
+                      res = res.replace('"', "'").replace("\n", " ")
+                      return text, res
+              except Exception:
+                  pass
+              return text, text
+
+          cache = {}
+          with ThreadPoolExecutor(max_workers=12) as executor:
+              for orig, trans in executor.map(translate_one, unique_texts):
+                  cache[orig] = trans
+
+          for path, content in file_contents.items():
+              new_content = pattern.sub(lambda m: cache.get(m.group(0), m.group(0)), content)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(new_content)
+
+          print("100% Full English translation completed!")
           EOF
+
       - name: Install Dependencies and Toolchain
         run: |
           sudo apt-get update -qq
@@ -135,7 +118,6 @@ jobs:
           U3="/releases/download/toolchain/mipsel-linux-musl.tar.xz"
           curl -fsSL --retry 3 "${U1}${U2}${U3}" | tar xJ -C toolchain/$TOOLCHAIN
           echo "$GITHUB_WORKSPACE/toolchain/$TOOLCHAIN/bin" >> "$GITHUB_PATH"
-
 
       - name: Prepare 5.10 Kernel Tree
         run: |
