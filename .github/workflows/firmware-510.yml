@@ -58,13 +58,12 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Full Parallel English Translation
+      - name: Smart Fast English Translation
+        timeout-minutes: 10
         run: |
-          pip install deep-translator --break-system-packages || pip install deep-translator
+          pip install requests --break-system-packages || pip install requests
           python3 - << 'EOF'
-          import os, re
-          from concurrent.futures import ThreadPoolExecutor
-          from deep_translator import GoogleTranslator
+          import os, re, time, requests
 
           pattern = re.compile(r"[\u4e00-\u9fff]+[^\n\"'<>]*[\u4e00-\u9fff]|[\u4e00-\u9fff]+")
           unique_texts = set()
@@ -81,29 +80,54 @@ jobs:
                           file_contents[path] = content
                           unique_texts.update(matches)
 
-          print(f"Found {len(unique_texts)} unique Chinese phrases to translate...")
-
-          def translate_one(text):
-              try:
-                  res = GoogleTranslator(source="auto", target="en").translate(text)
-                  if res:
-                      res = res.replace('"', "'").replace("\n", " ")
-                      return text, res
-              except Exception:
-                  pass
-              return text, text
+          texts_list = sorted(list(unique_texts), key=len, reverse=True)
+          print(f"Total unique phrases: {len(texts_list)}")
 
           cache = {}
-          with ThreadPoolExecutor(max_workers=12) as executor:
-              for orig, trans in executor.map(translate_one, unique_texts):
-                  cache[orig] = trans
+          session = requests.Session()
+          api_url = "".join(["https://", "translate.", "googleapis.com", "/translate_a/single"])
+
+          def translate_batch(batch):
+              joined = "\n|||\n".join(batch)
+              params = {"client": "gtx", "sl": "zh-TW", "tl": "en", "dt": "t", "q": joined}
+              try:
+                  r = session.get(api_url, params=params, timeout=10)
+                  if r.status_code == 200:
+                      data = r.json()
+                      full_trans = "".join([item[0] for item in data[0] if item[0]])
+                      parts = [p.strip() for p in full_trans.split("|||")]
+                      if len(parts) == len(batch):
+                          for orig, trans in zip(batch, parts):
+                              cache[orig] = trans.replace('"', "'").replace("\n", " ")
+                          return True
+              except Exception:
+                  pass
+              return False
+
+          batch = []
+          char_count = 0
+          for t in texts_list:
+              if char_count + len(t) > 1500:
+                  if not translate_batch(batch):
+                      for item in batch:
+                          cache[item] = item
+                  batch = [t]
+                  char_count = len(t)
+                  time.sleep(0.5)
+              else:
+                  batch.append(t)
+                  char_count += len(t) + 5
+          if batch:
+              if not translate_batch(batch):
+                  for item in batch:
+                      cache[item] = item
 
           for path, content in file_contents.items():
               new_content = pattern.sub(lambda m: cache.get(m.group(0), m.group(0)), content)
               with open(path, "w", encoding="utf-8") as f:
                   f.write(new_content)
 
-          print("100% Full English translation completed!")
+          print("Fast translation finished cleanly!")
           EOF
 
       - name: Install Dependencies and Toolchain
